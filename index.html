@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>FlashFlow — Pro Version</title>
+
+<style>
+
+body{
+font-family:Arial,sans-serif;
+background:#f5f5f5;
+color:#222;
+padding:20px;
+transition:.25s;
+}
+
+.dark{
+background:#1e1e1e;
+color:#eee;
+}
+
+.card{
+background:white;
+padding:30px;
+border-radius:12px;
+box-shadow:0 4px 12px rgba(0,0,0,0.1);
+margin-top:20px;
+cursor:pointer;
+transition:.25s;
+}
+
+.dark .card{
+background:#2b2b2b;
+}
+
+button{
+padding:10px 16px;
+margin:5px;
+border:none;
+border-radius:8px;
+cursor:pointer;
+}
+
+.correct{background:#2ecc8f;color:white;}
+.wrong{background:#e8572a;color:white;}
+
+.topbar{
+display:flex;
+flex-wrap:wrap;
+gap:10px;
+align-items:center;
+}
+
+.progressBar{
+width:100%;
+height:10px;
+background:#ddd;
+border-radius:6px;
+overflow:hidden;
+margin-top:10px;
+}
+
+.progressFill{
+height:100%;
+width:0%;
+background:#2ecc8f;
+transition:.2s;
+}
+
+.dark .progressBar{
+background:#444;
+}
+
+.counter{
+margin-top:8px;
+font-size:14px;
+opacity:.8;
+}
+
+</style>
+</head>
+
+<body>
+
+<h1>FlashFlow — Pro Version</h1>
+
+<div class="topbar">
+
+<input type="file" id="fileInput">
+
+<button onclick="toggleWrongMode()">
+Wrong Mode 🔁
+</button>
+
+<button onclick="toggleDark()">
+Dark Mode 🌙
+</button>
+
+</div>
+
+<div class="progressBar">
+<div id="progressFill" class="progressFill"></div>
+</div>
+
+<div id="counter" class="counter">
+0 / 0
+</div>
+
+<div id="card" class="card">
+Click to load cards
+</div>
+
+<div>
+
+<button class="correct" onclick="markCorrect()">
+Correct
+</button>
+
+<button class="wrong" onclick="markWrong()">
+Wrong
+</button>
+
+</div>
+
+<script>
+
+/* ===========================
+STORAGE
+=========================== */
+
+var LS_WRONG='ff_wrong_words';
+var LS_PROGRESS='ff_progress';
+var LS_DARK='ff_dark_mode';
+
+var allCards=[];
+var deck=[];
+var currentIndex=0;
+
+var wrongWords=new Set();
+var savedWrong=new Set();
+
+var correctCount=0;
+var revealed=false;
+
+var currentDeckId=null;
+
+var wrongMode=false;
+
+
+/* ===========================
+LOCAL STORAGE SAFE
+=========================== */
+
+function lsGet(k){
+try{return localStorage.getItem(k)}
+catch(e){return null}
+}
+
+function lsSet(k,v){
+try{localStorage.setItem(k,v)}
+catch(e){}
+}
+
+
+/* ===========================
+DARK MODE
+=========================== */
+
+function toggleDark(){
+
+document.body.classList.toggle("dark");
+
+var isDark=
+document.body.classList.contains("dark");
+
+lsSet(LS_DARK,isDark);
+
+}
+
+function loadDark(){
+
+var d=lsGet(LS_DARK);
+
+if(d==="true"){
+document.body.classList.add("dark");
+}
+
+}
+
+loadDark();
+
+
+/* ===========================
+DECK ID
+=========================== */
+
+function generateDeckId(cards){
+
+if(!cards.length) return null;
+
+return cards.length+"_"+cards[0].word;
+
+}
+
+
+/* ===========================
+WRONG SAVE
+=========================== */
+
+function loadSavedWrong(){
+
+var r=lsGet(LS_WRONG);
+
+if(!r) return new Set();
+
+try{
+return new Set(JSON.parse(r));
+}catch(e){
+return new Set();
+}
+
+}
+
+function persistSavedWrong(){
+
+lsSet(
+LS_WRONG,
+JSON.stringify([...savedWrong])
+);
+
+}
+
+
+/* ===========================
+PROGRESS SAVE
+=========================== */
+
+function saveProgress(){
+
+if(!currentDeckId) return;
+
+var data={
+index:currentIndex,
+correct:correctCount,
+deckId:currentDeckId
+};
+
+lsSet(
+LS_PROGRESS,
+JSON.stringify(data)
+);
+
+}
+
+function loadProgress(){
+
+var r=lsGet(LS_PROGRESS);
+
+if(!r) return null;
+
+try{
+
+var data=JSON.parse(r);
+
+if(data.deckId!==currentDeckId){
+return null;
+}
+
+return data;
+
+}catch(e){
+
+return null;
+
+}
+
+}
+
+
+/* ===========================
+FILE LOAD
+=========================== */
+
+document
+.getElementById("fileInput")
+.addEventListener("change",function(e){
+
+if(e.target.files[0]){
+
+loadFile(e.target.files[0]);
+
+}
+
+});
+
+
+function loadFile(file){
+
+var reader=new FileReader();
+
+reader.onload=function(e){
+
+var cards=parseAnkiTxt(e.target.result);
+
+if(!cards.length){
+
+alert("No cards found");
+
+return;
+
+}
+
+allCards=cards;
+
+currentDeckId=
+generateDeckId(allCards);
+
+savedWrong=loadSavedWrong();
+
+startSession();
+
+};
+
+reader.readAsText(file,"UTF-8");
+
+}
+
+
+/* ===========================
+PARSER
+=========================== */
+
+function parseAnkiTxt(text){
+
+var lines=text.split("\n");
+
+var cards=[];
+
+for(var i=0;i<lines.length;i++){
+
+var line=lines[i].trim();
+
+if(!line) continue;
+
+if(line.charAt(0)==="#") continue;
+
+var tab=line.indexOf("\t");
+
+if(tab===-1) continue;
+
+var word=line.substring(0,tab);
+
+var def=line.substring(tab+1);
+
+cards.push({
+word:word,
+definition:def
+});
+
+}
+
+return cards;
+
+}
+
+
+/* ===========================
+SESSION
+=========================== */
+
+function startSession(){
+
+correctCount=0;
+
+var sourceDeck;
+
+if(wrongMode){
+
+sourceDeck=
+allCards.filter(
+c=>savedWrong.has(c.word)
+);
+
+if(!sourceDeck.length){
+
+alert("No wrong cards saved");
+
+wrongMode=false;
+
+sourceDeck=allCards;
+
+}
+
+}else{
+
+sourceDeck=allCards;
+
+}
+
+deck=shuffle(sourceDeck.slice());
+
+currentIndex=0;
+
+var prog=loadProgress();
+
+if(
+prog &&
+prog.index>0 &&
+prog.index<deck.length
+){
+
+currentIndex=prog.index;
+
+correctCount=prog.correct||0;
+
+}
+
+loadCard();
+
+}
+
+
+/* ===========================
+SHUFFLE
+=========================== */
+
+function shuffle(arr){
+
+for(
+var i=arr.length-1;
+i>0;
+i--
+){
+
+var j=
+Math.floor(
+Math.random()*(i+1)
+);
+
+var t=arr[i];
+
+arr[i]=arr[j];
+
+arr[j]=t;
+
+}
+
+return arr;
+
+}
+
+
+/* ===========================
+LOAD CARD
+=========================== */
+
+function loadCard(){
+
+if(currentIndex>=deck.length){
+
+alert("Deck complete!");
+
+return;
+
+}
+
+revealed=false;
+
+var card=deck[currentIndex];
+
+document
+.getElementById("card")
+.innerHTML=
+"<b>"+card.word+"</b>";
+
+updateProgressUI();
+
+saveProgress();
+
+}
+
+
+/* ===========================
+REVEAL
+=========================== */
+
+document
+.getElementById("card")
+.addEventListener("click",function(){
+
+if(revealed) return;
+
+revealed=true;
+
+var card=deck[currentIndex];
+
+document
+.getElementById("card")
+.innerHTML=
+"<b>"+card.word+"</b><br><br>"+
+card.definition;
+
+});
+
+
+/* ===========================
+MARK
+=========================== */
+
+function markCorrect(){
+
+if(!revealed) return;
+
+correctCount++;
+
+currentIndex++;
+
+saveProgress();
+
+loadCard();
+
+}
+
+function markWrong(){
+
+if(!revealed) return;
+
+var card=deck[currentIndex];
+
+wrongWords.add(card.word);
+
+savedWrong.add(card.word);
+
+persistSavedWrong();
+
+currentIndex++;
+
+saveProgress();
+
+loadCard();
+
+}
+
+
+/* ===========================
+WRONG MODE
+=========================== */
+
+function toggleWrongMode(){
+
+wrongMode=!wrongMode;
+
+startSession();
+
+}
+
+
+/* ===========================
+PROGRESS UI
+=========================== */
+
+function updateProgressUI(){
+
+var percent=
+(currentIndex/deck.length)*100;
+
+document
+.getElementById("progressFill")
+.style.width=
+percent+"%";
+
+document
+.getElementById("counter")
+.innerText=
+(currentIndex+1)+
+" / "+
+deck.length;
+
+}
+
+
+/* ===========================
+INIT
+=========================== */
+
+savedWrong=loadSavedWrong();
+
+</script>
+
+</body>
+</html>
